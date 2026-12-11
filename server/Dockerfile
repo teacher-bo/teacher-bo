@@ -21,7 +21,12 @@ ENV PORT=8095
 WORKDIR /app
 
 COPY package.json yarn.lock ./
-RUN yarn install --frozen-lockfile --production=true && yarn cache clean
+RUN yarn install --frozen-lockfile --production=true \
+    && yarn cache clean \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v* \
+       /usr/local/share/.cache /root/.npm /tmp/*
 COPY --from=build /app/dist ./dist
 
 EXPOSE 8095
