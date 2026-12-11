@@ -315,7 +315,7 @@ jobs:
                 --name "$SERVER_REPOSITORY" \
                 --restart=always \
                 --network=biblabely_network \
-                -p "$SERVER_PORT:$SERVER_PORT" \
+                -p "127.0.0.1:$SERVER_PORT:$SERVER_PORT" \
                 -e NODE_ENV=production \
                 -e PORT="$SERVER_PORT" \
                 -e AWS_REGION="$AWS_REGION" \
