@@ -4,7 +4,7 @@
 
 - Main API server: `server/`, NestJS GraphQL and Socket.IO, container name `teacher-bo-server`, host port `8095`, internal port `8095`.
 - RAG server: `rag-server/`, FastAPI rulebook QA API, container name `teacher-bo-rag`, internal port `8096`.
-- VAD server: reused from the production `NLP-Biblabely` deployment as `biblabely-vad:8094`.
+- VAD server: built from `silero-vad/` and deployed as `teacher-bo-vad:8094`.
 
 The Expo web client remains a static S3 plus CloudFront deployment and is not part of the Docker backend deployment.
 
@@ -14,7 +14,7 @@ The Expo web client remains a static S3 plus CloudFront deployment and is not pa
 - `teacher-bo-rag` and global `redis` join `redis_network`.
 - Only `teacher-bo-server` publishes a host port: `8095:8095`.
 - `teacher-bo-server` calls `RAG_SERVER_URL=http://teacher-bo-rag:8096`.
-- `teacher-bo-server` calls `VAD_SERVER_URL=http://biblabely-vad:8094`.
+- `teacher-bo-server` calls `VAD_SERVER_URL=http://teacher-bo-vad:8094`.
 
 ## Managed Data And Infra
 
