@@ -106,27 +106,20 @@ jobs:
           echo "WireGuard tunnel to the relay did not come up" >&2
           exit 1
       - name: Deploy backend containers
-        uses: appleboy/ssh-action@v1.2.0
+        timeout-minutes: 10
         env:
-          REGISTRY: ${{ needs.build_server.outputs.registry || needs.build_rag.outputs.registry || needs.build_vad.outputs.registry || '' }}
+          DEPLOY_HOST: 10.77.0.1
+          DEPLOY_USER: deploy-teacher-bo
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
           TAG: ${{ github.sha }}
           DEPLOY_SERVER: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.server == 'true' }}
           DEPLOY_RAG: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.rag == 'true' }}
           DEPLOY_VAD: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.vad == 'true' }}
-          SERVER_REPOSITORY: teacher-bo-server
-          RAG_REPOSITORY: teacher-bo-rag
-          VAD_REPOSITORY: teacher-bo-vad
-          WHISPER_CONTAINER: whisper
-          WHISPER_IMAGE: ghcr.io/ggml-org/whisper.cpp:main
           WHISPER_MODEL: ${{ vars.WHISPER_MODEL || 'small' }}
-          SERVER_PORT: 8095
-          RAG_PORT: 8096
-          VAD_PORT: 8094
-          WHISPER_PORT: 8098
           WHISPER_THREADS: ${{ vars.WHISPER_THREADS || '2' }}
           WHISPER_CPUS: ${{ vars.WHISPER_CPUS || '2' }}
           WHISPER_MEMORY: ${{ vars.WHISPER_MEMORY || '1536m' }}
-          AWS_REGION: ap-northeast-2
           APP_AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           APP_AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -148,240 +141,62 @@ jobs:
           LANGCHAIN_ENDPOINT: ${{ vars.LANGCHAIN_ENDPOINT }}
           LANGCHAIN_API_KEY: ${{ secrets.LANGCHAIN_API_KEY }}
           LANGCHAIN_PROJECT: ${{ vars.LANGCHAIN_PROJECT }}
-        with:
-          host: 10.77.0.1
-          username: ${{ secrets.SERVER_USERNAME }}
-          passphrase: ${{ secrets.SERVER_PASSWORD }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: REGISTRY,TAG,DEPLOY_SERVER,DEPLOY_RAG,DEPLOY_VAD,SERVER_REPOSITORY,RAG_REPOSITORY,VAD_REPOSITORY,WHISPER_CONTAINER,WHISPER_IMAGE,WHISPER_MODEL,SERVER_PORT,RAG_PORT,VAD_PORT,WHISPER_PORT,WHISPER_THREADS,WHISPER_CPUS,WHISPER_MEMORY,AWS_REGION,APP_AWS_ACCESS_KEY_ID,APP_AWS_SECRET_ACCESS_KEY,OPENAI_API_KEY,DEEPINFRA_API_KEY,DEEPINFRA_BASE_URL,RAG_EMBEDDING_MODEL,RAG_EMBEDDING_QUERY_INSTRUCTION,RAG_EMBEDDING_BATCH_SIZE,RAG_LLM_MODEL,RAG_REASONING_EFFORT,RAG_LLM_TEMPERATURE,RAG_RETRIEVE_K,REDIS_PASSWORD,RAG_HISTORY_TTL_SECONDS,JWT_SECRET,JWT_EXPIRES_IN,CLIENT_URL,LANGCHAIN_TRACING_V2,LANGCHAIN_ENDPOINT,LANGCHAIN_API_KEY,LANGCHAIN_PROJECT
-          script: |
-            set -eu
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_SSH_KNOWN_HOSTS" ]; then
+            echo "DEPLOY_SSH_KEY and DEPLOY_SSH_KNOWN_HOSTS secrets are required" >&2
+            exit 1
+          fi
 
-            if [ -z "$REGISTRY" ]; then
-              echo "registry is required" >&2
-              exit 1
-            fi
+          components=""
+          if [ "$DEPLOY_SERVER" = "true" ]; then components="$components,server"; fi
+          if [ "$DEPLOY_RAG" = "true" ]; then components="$components,rag"; fi
+          if [ "$DEPLOY_VAD" = "true" ]; then components="$components,vad"; fi
+          components="${components#,}"
 
-            if [ -z "$REDIS_PASSWORD" ]; then
-              echo "REDIS_PASSWORD is required" >&2
-              exit 1
-            fi
+          umask 077
+          ssh_dir="$(mktemp -d "$RUNNER_TEMP/deploy-ssh.XXXXXXXX")"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
 
-            docker_cmd() {
-              if docker info >/dev/null 2>&1; then
-                docker "$@"
-              else
-                sudo docker "$@"
-              fi
-            }
+          deploy_ssh() {
+            ssh -T -F none -i "$ssh_dir/key" \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+              -o GlobalKnownHostsFile=/dev/null \
+              -o ConnectTimeout=30 \
+              -o ServerAliveInterval=15 \
+              -o ServerAliveCountMax=8 \
+              "$DEPLOY_USER@$DEPLOY_HOST" "$1"
+          }
 
-            docker_cmd_check() {
-              set +e
-              docker_cmd "$@"
-              status="$?"
-              set -e
-              return "$status"
-            }
-
-            aws ecr get-login-password --region "$AWS_REGION" \
-              | docker_cmd login --username AWS --password-stdin "$REGISTRY"
-
-            docker_cmd network inspect biblabely_network >/dev/null 2>&1 \
-              || docker_cmd network create biblabely_network >/dev/null
-
-            docker_cmd network inspect redis_network >/dev/null 2>&1 \
-              || docker_cmd network create redis_network >/dev/null
-
-            mkdir -p /opt/teacher-bo/whisper-models 2>/dev/null || sudo mkdir -p /opt/teacher-bo/whisper-models
-            mkdir -p /opt/redis/data 2>/dev/null || sudo mkdir -p /opt/redis/data
-
-            docker_cmd pull "$WHISPER_IMAGE"
-            whisper_model_file="/opt/teacher-bo/whisper-models/ggml-$WHISPER_MODEL.bin"
-            if [ ! -s "$whisper_model_file" ]; then
-              docker_cmd run --rm \
-                -v /opt/teacher-bo/whisper-models:/models \
-                "$WHISPER_IMAGE" \
-                "./models/download-ggml-model.sh $WHISPER_MODEL /models"
-            fi
-            docker_cmd container rm -f "$WHISPER_CONTAINER" >/dev/null 2>&1 || true
-            docker_cmd run -d \
-              --name "$WHISPER_CONTAINER" \
-              --restart=always \
-              --network=biblabely_network \
-              --cpus="$WHISPER_CPUS" \
-              --memory="$WHISPER_MEMORY" \
-              -v /opt/teacher-bo/whisper-models:/models \
-              "$WHISPER_IMAGE" \
-              "whisper-server --host 0.0.0.0 --port $WHISPER_PORT -m /models/ggml-$WHISPER_MODEL.bin -t $WHISPER_THREADS -l ko --convert"
-            for attempt in $(seq 1 12); do
-              if docker_cmd_check run --rm --network biblabely_network curlimages/curl:8.10.1 \
-                -fsS "http://$WHISPER_CONTAINER:$WHISPER_PORT/health" >/dev/null; then
-                break
-              fi
-              if [ "$attempt" = "12" ]; then
-                echo "::warning::whisper.cpp health check failed after 12 attempts; continuing deploy without a healthy whisper container (STT will be degraded until this is fixed separately)" >&2
-                docker_cmd logs "$WHISPER_CONTAINER" --tail 100 >&2 || true
-              fi
-              sleep 5
-            done
-
-            if docker_cmd container inspect redis >/dev/null 2>&1; then
-              if [ "$(docker_cmd inspect -f '{{.State.Running}}' redis)" != "true" ]; then
-                docker_cmd start redis >/dev/null
-              fi
-              docker_cmd network connect redis_network redis >/dev/null 2>&1 || true
-            else
-              docker_cmd run -d \
-                --name redis \
-                --restart=always \
-                --network=redis_network \
-                -v /opt/redis/data:/data \
-                redis:latest \
-                redis-server \
-                --appendonly yes \
-                --maxmemory 256mb \
-                --maxmemory-policy allkeys-lru \
-                --requirepass "$REDIS_PASSWORD" >/dev/null
-            fi
-
-            docker_cmd run --rm --network redis_network redis:latest \
-              redis-cli -h redis -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG
-
-            if [ "$DEPLOY_RAG" = "true" ]; then
-              if [ -z "$OPENAI_API_KEY" ]; then
-                echo "OPENAI_API_KEY is required" >&2
-                exit 1
-              fi
-              if [ -z "$DEEPINFRA_API_KEY" ]; then
-                echo "DEEPINFRA_API_KEY is required" >&2
-                exit 1
-              fi
-              docker_cmd pull "$REGISTRY/$RAG_REPOSITORY:$TAG"
-              docker_cmd container rm -f "$RAG_REPOSITORY" >/dev/null 2>&1 || true
-              docker_cmd run -d \
-                --name "$RAG_REPOSITORY" \
-                --restart=always \
-                --network=biblabely_network \
-                -e PORT="$RAG_PORT" \
-                -e OPENAI_API_KEY="$OPENAI_API_KEY" \
-                -e DEEPINFRA_API_KEY="$DEEPINFRA_API_KEY" \
-                -e DEEPINFRA_BASE_URL="$DEEPINFRA_BASE_URL" \
-                -e RAG_EMBEDDING_MODEL="$RAG_EMBEDDING_MODEL" \
-                -e RAG_EMBEDDING_QUERY_INSTRUCTION="$RAG_EMBEDDING_QUERY_INSTRUCTION" \
-                -e RAG_EMBEDDING_BATCH_SIZE="$RAG_EMBEDDING_BATCH_SIZE" \
-                -e RAG_LLM_MODEL="$RAG_LLM_MODEL" \
-                -e RAG_REASONING_EFFORT="$RAG_REASONING_EFFORT" \
-                -e RAG_LLM_TEMPERATURE="$RAG_LLM_TEMPERATURE" \
-                -e RAG_RETRIEVE_K="$RAG_RETRIEVE_K" \
-                -e REDIS_HOST=redis \
-                -e REDIS_PORT=6379 \
-                -e REDIS_DB=1 \
-                -e REDIS_PASSWORD="$REDIS_PASSWORD" \
-                -e RAG_HISTORY_TTL_SECONDS="$RAG_HISTORY_TTL_SECONDS" \
-                -e LANGCHAIN_TRACING_V2="$LANGCHAIN_TRACING_V2" \
-                -e LANGCHAIN_ENDPOINT="$LANGCHAIN_ENDPOINT" \
-                -e LANGCHAIN_API_KEY="$LANGCHAIN_API_KEY" \
-                -e LANGCHAIN_PROJECT="$LANGCHAIN_PROJECT" \
-                "$REGISTRY/$RAG_REPOSITORY:$TAG"
-              docker_cmd network connect redis_network "$RAG_REPOSITORY" >/dev/null 2>&1 || true
-            fi
-
-            for attempt in $(seq 1 12); do
-              if docker_cmd_check run --rm --network biblabely_network curlimages/curl:8.10.1 \
-                -fsS "http://$RAG_REPOSITORY:$RAG_PORT/api/v1/health" >/dev/null; then
-                break
-              fi
-              if [ "$attempt" = "12" ]; then
-                echo "RAG health check failed" >&2
-                docker_cmd logs "$RAG_REPOSITORY" --tail 100 >&2 || true
-                exit 1
-              fi
-              sleep 5
-            done
-
-            smoke_session_id="deploy-smoke-$TAG"
-            docker_cmd run --rm --network biblabely_network curlimages/curl:8.10.1 \
-              -fsS \
-              -X POST "http://$RAG_REPOSITORY:$RAG_PORT/api/v1/chat" \
-              -H "Content-Type: application/json" \
-              --data "{\"question\":\"루미큐브 시작 타일 수는 몇 개야?\",\"game_key\":\"rummikub\",\"session_id\":\"$smoke_session_id\"}" >/dev/null
-
-            history_ttl="$(docker_cmd run --rm --network redis_network redis:latest \
-              redis-cli -h redis -a "$REDIS_PASSWORD" -n 1 ttl "teacher-bo:rag:history:$smoke_session_id" 2>/dev/null \
-              | tail -n 1)"
-            if ! printf "%s" "$history_ttl" | grep -Eq "^-?[0-9]+$"; then
-              echo "Redis history TTL check returned non-numeric value: $history_ttl" >&2
-              exit 1
-            fi
-            if [ "$history_ttl" -le 0 ]; then
-              echo "Redis history TTL check failed for $smoke_session_id" >&2
-              exit 1
-            fi
-
-            if [ "$DEPLOY_VAD" = "true" ]; then
-              docker_cmd pull "$REGISTRY/$VAD_REPOSITORY:$TAG"
-              docker_cmd container rm -f "$VAD_REPOSITORY" >/dev/null 2>&1 || true
-              docker_cmd run -d \
-                --name "$VAD_REPOSITORY" \
-                --restart=always \
-                --network=biblabely_network \
-                "$REGISTRY/$VAD_REPOSITORY:$TAG"
-            fi
-
-            for attempt in $(seq 1 12); do
-              if docker_cmd_check run --rm --network biblabely_network curlimages/curl:8.10.1 \
-                -fsS "http://$VAD_REPOSITORY:$VAD_PORT/health" >/dev/null; then
-                break
-              fi
-              if [ "$attempt" = "12" ]; then
-                echo "VAD health check failed" >&2
-                exit 1
-              fi
-              sleep 5
-            done
-
-            if [ "$DEPLOY_SERVER" = "true" ]; then
-              docker_cmd pull "$REGISTRY/$SERVER_REPOSITORY:$TAG"
-              docker_cmd container rm -f "$SERVER_REPOSITORY" >/dev/null 2>&1 || true
-              server_port_containers="$(docker_cmd ps -aq --filter "publish=$SERVER_PORT" 2>/dev/null || true)"
-              for container_id in $server_port_containers; do
-                docker_cmd container rm -f "$container_id" >/dev/null 2>&1 || true
-              done
-              docker_cmd run -d \
-                --name "$SERVER_REPOSITORY" \
-                --restart=always \
-                --network=biblabely_network \
-                -p "127.0.0.1:$SERVER_PORT:$SERVER_PORT" \
-                -e NODE_ENV=production \
-                -e PORT="$SERVER_PORT" \
-                -e AWS_REGION="$AWS_REGION" \
-                -e AWS_ACCESS_KEY_ID="$APP_AWS_ACCESS_KEY_ID" \
-                -e AWS_SECRET_ACCESS_KEY="$APP_AWS_SECRET_ACCESS_KEY" \
-                -e RAG_SERVER_URL="http://$RAG_REPOSITORY:$RAG_PORT" \
-                -e VAD_SERVER_URL="http://$VAD_REPOSITORY:$VAD_PORT" \
-                -e STT_SERVER_URL="http://$WHISPER_CONTAINER:$WHISPER_PORT" \
-                -e STT_MODEL="$WHISPER_MODEL" \
-                -e JWT_SECRET="$JWT_SECRET" \
-                -e JWT_EXPIRES_IN="$JWT_EXPIRES_IN" \
-                -e CLIENT_URL="$CLIENT_URL" \
-                "$REGISTRY/$SERVER_REPOSITORY:$TAG"
-              for attempt in $(seq 1 12); do
-                if curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null; then
-                  break
-                fi
-                if [ "$attempt" = "12" ]; then
-                  echo "server health check failed" >&2
-                  exit 1
-                fi
-                sleep 5
-              done
-            fi
-
-            for repository in "$SERVER_REPOSITORY" "$RAG_REPOSITORY" "$VAD_REPOSITORY"; do
-              old_images=$(docker_cmd images "$REGISTRY/$repository" --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
-                | awk -v current="$REGISTRY/$repository:$TAG" '$1 != current {print $2}' \
-                | sort -u)
-              for image_id in $old_images; do
-                docker_cmd rmi -f "$image_id" >/dev/null 2>&1 || true
-              done
-            done
+          {
+            printf 'WHISPER_MODEL=%s\n' "$WHISPER_MODEL"
+            printf 'WHISPER_THREADS=%s\n' "$WHISPER_THREADS"
+            printf 'WHISPER_CPUS=%s\n' "$WHISPER_CPUS"
+            printf 'WHISPER_MEMORY=%s\n' "$WHISPER_MEMORY"
+            printf 'APP_AWS_ACCESS_KEY_ID=%s\n' "$APP_AWS_ACCESS_KEY_ID"
+            printf 'APP_AWS_SECRET_ACCESS_KEY=%s\n' "$APP_AWS_SECRET_ACCESS_KEY"
+            printf 'OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY"
+            printf 'DEEPINFRA_API_KEY=%s\n' "$DEEPINFRA_API_KEY"
+            printf 'DEEPINFRA_BASE_URL=%s\n' "$DEEPINFRA_BASE_URL"
+            printf 'RAG_EMBEDDING_MODEL=%s\n' "$RAG_EMBEDDING_MODEL"
+            printf 'RAG_EMBEDDING_QUERY_INSTRUCTION=%s\n' "$RAG_EMBEDDING_QUERY_INSTRUCTION"
+            printf 'RAG_EMBEDDING_BATCH_SIZE=%s\n' "$RAG_EMBEDDING_BATCH_SIZE"
+            printf 'RAG_LLM_MODEL=%s\n' "$RAG_LLM_MODEL"
+            printf 'RAG_REASONING_EFFORT=%s\n' "$RAG_REASONING_EFFORT"
+            printf 'RAG_LLM_TEMPERATURE=%s\n' "$RAG_LLM_TEMPERATURE"
+            printf 'RAG_RETRIEVE_K=%s\n' "$RAG_RETRIEVE_K"
+            printf 'REDIS_PASSWORD=%s\n' "$REDIS_PASSWORD"
+            printf 'RAG_HISTORY_TTL_SECONDS=%s\n' "$RAG_HISTORY_TTL_SECONDS"
+            printf 'JWT_SECRET=%s\n' "$JWT_SECRET"
+            printf 'JWT_EXPIRES_IN=%s\n' "$JWT_EXPIRES_IN"
+            printf 'CLIENT_URL=%s\n' "$CLIENT_URL"
+            printf 'LANGCHAIN_TRACING_V2=%s\n' "$LANGCHAIN_TRACING_V2"
+            printf 'LANGCHAIN_ENDPOINT=%s\n' "$LANGCHAIN_ENDPOINT"
+            printf 'LANGCHAIN_API_KEY=%s\n' "$LANGCHAIN_API_KEY"
+            printf 'LANGCHAIN_PROJECT=%s\n' "$LANGCHAIN_PROJECT"
+          } | deploy_ssh "deploy $TAG $components"
