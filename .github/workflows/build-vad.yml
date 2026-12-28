@@ -1,0 +1,56 @@
+name: Build Teacher Bo VAD
+
+on:
+  workflow_call:
+    outputs:
+      registry:
+        description: ECR registry URL
+        value: ${{ jobs.build_vad.outputs.registry }}
+
+jobs:
+  build_vad:
+    runs-on: ubuntu-latest
+    outputs:
+      registry: ${{ steps.login-ecr.outputs.registry }}
+    steps:
+      - name: Checkout VAD
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            silero-vad
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Check Python syntax
+        working-directory: silero-vad
+        run: python -m compileall main.py app
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-region: ap-northeast-2
+          role-to-assume: arn:aws:iam::889566267001:role/teacher-bo-github-actions
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push VAD image
+        uses: docker/build-push-action@v6
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: teacher-bo-vad
+          IMAGE_TAG: ${{ github.sha }}
+        with:
+          context: ./silero-vad
+          file: ./silero-vad/Dockerfile
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=teacher-bo-vad
+          cache-to: type=gha,mode=max,scope=teacher-bo-vad
