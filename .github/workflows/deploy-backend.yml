@@ -42,12 +42,18 @@ jobs:
   build_server:
     needs: changes
     if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.server == 'true' }}
+    permissions:
+      id-token: write
+      contents: read
     uses: ./.github/workflows/build-server.yml
     secrets: inherit
 
   build_rag:
     needs: changes
     if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.rag == 'true' }}
+    permissions:
+      id-token: write
+      contents: read
     uses: ./.github/workflows/build-rag.yml
     secrets: inherit
 

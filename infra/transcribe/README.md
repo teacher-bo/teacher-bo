@@ -50,15 +50,16 @@ TSV(Tab-Separated Values) 형식:
 **프로세스**:
 
 1. 파일 변경 감지
-2. S3 업로드: `s3://teacher-bo-amazon-transcribe-voca-filter/vocabulary-filter.txt`
+2. S3 업로드: `s3://<TRANSCRIBE_S3_BUCKET>/vocabulary-filter.txt` (`main` 브랜치 push 에서만)
 3. Transcribe Vocabulary Filter 업데이트/생성
 4. 상태 확인 (최대 5분 대기)
 
 ## 필요한 GitHub Secrets
 
-- `STT_AWS_ACCESS_KEY_ID`
-- `STT_AWS_SECRET_ACCESS_KEY`
-- `AWS_REGION`
+- `TRANSCRIBE_S3_BUCKET`
+- `TRANSCRIBE_VOCABULARY_FILTER_NAME`
+
+AWS 인증은 OIDC 역할 `teacher-bo-github-actions` 로 한다. 장기 키 시크릿은 쓰지 않는다.
 
 ## 사용 방법
 
