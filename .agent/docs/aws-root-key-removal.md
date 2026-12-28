@@ -45,7 +45,9 @@
 - `iam:SimulatePrincipalPolicy`: 허용 18건, 거부 34건 모두 기대와 일치(2026-12-28).
   - 역할 거부 확인: 다른 프로젝트 ECR 저장소 push, 저장소 생성·삭제, 이미지 삭제, 버킷 루트 쓰기·목록, 다른 버킷, 버킷 정책, 다른 CloudFront 배포, 배포 설정 변경, 다른 어휘 필터, 필터 삭제, Transcribe 스트리밍, Polly, IAM 키 생성, 다른 역할 맡기, Logs.
   - 사용자 거부 확인: 다른 리전의 Transcribe·Polly, 배치 전사, 어휘 목록·수정, Polly 음성 목록·비동기 합성, S3, ECR, Logs, IAM, 역할 맡기.
-- 아직 하지 않은 것: OIDC 로 도는 실제 배포, 런타임 키 교체, 교체 뒤 CloudTrail 확인. 아래 순서로 한다.
+- OIDC 실배포(2026-12-28 07:49 UTC, PR #16 병합 커밋 `9c3ef44`): 백엔드 배포(run 52251089286), 클라이언트 배포(run 52251089272), 어휘 필터 동기화(run 52251089260) 모두 success. CloudTrail 에 역할 `teacher-bo-github-actions` 의 `PutImage`(`teacher-bo-server`·`teacher-bo-rag`), `CreateInvalidation`·`GetDistribution`, `UpdateVocabularyFilter` 가 찍혔고 07:45~07:56 사이 루트 키 호출은 0건이다. 어휘 필터 이름과 버킷 추정이 맞았다.
+- 배포 뒤 운영: `teacher-bo-server`·`teacher-bo-rag` 가 `9c3ef44` 이미지로 떠 있고 `/health` 200. `teacher-bo-server` 의 키는 아직 루트(`CIEI`)다.
+- 아직 하지 않은 것: 런타임 키 교체(전환 순서 2~5).
 
 ## 전환 순서
 
