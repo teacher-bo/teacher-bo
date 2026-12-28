@@ -21,3 +21,7 @@ trivy 가 운영 이미지에서 잡은 CRITICAL 세 건과 node 이미지 내�
 - 검증(로컬 node 24, docker 없음): `yarn install --frozen-lockfile`, `type-check`·`lint:check`·`build` 모두 exit 0.
   `package.json`·`yarn.lock` 만 복사해 `--production=true` 설치하면 `node_modules` 에 cross-spawn·rimraf 가 없고 fast-xml-parser 5.12.1, proxy-addr 2.0.8.
 - 남은 확인: 실제 이미지 trivy 재스캔과 `docker build` 는 CI/배포에서. node:22-alpine 베이스 OS 패키지 취약점은 이번 범위 밖.
+
+## AWS 루트 키 제거 (2026-12-28)
+
+CI 를 OIDC 역할 `teacher-bo-github-actions` 로, 서버 런타임을 IAM 사용자 `teacher-bo-server` 로 옮기는 변경을 준비했다. 조사·권한·전환 순서·남은 일은 `.agent/docs/aws-root-key-removal.md`.

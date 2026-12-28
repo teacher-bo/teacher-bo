@@ -1,0 +1,77 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrLogin",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPush",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": [
+        "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-server",
+        "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-rag"
+      ]
+    },
+    {
+      "Sid": "ListClientBuild",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::teacher-bo-production",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["client-build", "client-build/*"]
+        }
+      }
+    },
+    {
+      "Sid": "SyncClientBuild",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::teacher-bo-production/client-build/*"
+    },
+    {
+      "Sid": "InvalidateCdn",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:CreateInvalidation",
+        "cloudfront:GetInvalidation",
+        "cloudfront:GetDistribution"
+      ],
+      "Resource": "arn:aws:cloudfront::889566267001:distribution/E2QWFNXPUVRKJE"
+    },
+    {
+      "Sid": "VocabularyFilterFile",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::teacher-bo-production/vocabulary-filter.txt"
+    },
+    {
+      "Sid": "VocabularyFilter",
+      "Effect": "Allow",
+      "Action": [
+        "transcribe:GetVocabularyFilter",
+        "transcribe:UpdateVocabularyFilter",
+        "transcribe:CreateVocabularyFilter"
+      ],
+      "Resource": "arn:aws:transcribe:ap-northeast-2:889566267001:vocabulary-filter/TeacherBoVocab"
+    }
+  ]
+}
