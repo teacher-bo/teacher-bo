@@ -21,7 +21,8 @@
       ],
       "Resource": [
         "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-server",
-        "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-rag"
+        "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-rag",
+        "arn:aws:ecr:ap-northeast-2:889566267001:repository/teacher-bo-vad"
       ]
     },
     {

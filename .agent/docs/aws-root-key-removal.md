@@ -65,10 +65,11 @@
 
 이 저장소의 `silero-vad/` 는 NLP-Biblabely 의 `silero-vad/` 와 `app/vad_service.py`·`Pipfile`·`requirements.txt` 가 같고, `Dockerfile` 의 포트(8000 대 8094)와 `main.py`·`app/main.py` 몇 줄만 다르다. 이 저장소에는 vad 빌드 워크플로가 없다.
 
-선택지:
+결정(2026-12-28): `silero-vad/` 를 `teacher-bo-vad` 로 빌드·배포한다.
 
-1. `silero-vad/` 를 `teacher-bo-vad` 로 빌드·배포(추천). `build-vad.yml` 을 추가하고 역할 정책에 ECR `teacher-bo-vad` 를 넣는다. `deploy-backend.yml` 이 `teacher-bo-vad` 컨테이너를 띄우고 `VAD_SERVER_URL` 을 `http://teacher-bo-vad:8094` 로 바꾼다. 서버가 새 컨테이너를 쓰는 것을 확인한 뒤 `biblabely-vad` 컨테이너·이미지·ECR 저장소를 지운다. ECR 저장소 하나가 새로 생긴다(저장 용량 과금, 이미지 한두 개). NLP-Biblabely 와의 소스 차이를 먼저 맞춰야 한다.
-2. 지금 이미지를 ECR 에서 `teacher-bo-vad` 로 복사하고 컨테이너 이름만 바꾼다. 빨리 끝나지만 다시 빌드할 경로가 없어 보안 패치를 못 한다.
-3. 그대로 두고 NLP-Biblabely 의 시크릿만 정리한다. 이름과 저장소 의존이 남는다.
-
-어느 쪽이든 루트 키를 지우기 전에 NLP-Biblabely 의 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 시크릿은 지우거나 그대로 실패하게 둔다(서비스는 내려가 있다). 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 따로 다룬다.
+- `silero-vad/Dockerfile` 의 포트를 운영 중인 이미지와 같은 8094 로 맞췄다. 그 밖의 소스는 NLP-Biblabely 와 같다.
+- `.github/workflows/build-vad.yml` 이 OIDC 역할로 ECR `teacher-bo-vad` 에 push 한다. 저장소는 다른 저장소와 같은 수명 주기 정책(태그된 이미지 3개 유지)으로 만들었고 역할 정책 `EcrPush` 에 넣었다.
+- `deploy-backend.yml` 이 `teacher-bo-vad` 컨테이너를 `biblabely_network` 에 띄운다. 호스트 포트는 열지 않는다(서버는 도커 네트워크 안에서만 부른다). 배포마다 `http://teacher-bo-vad:8094/health` 를 확인하고, 서버의 `VAD_SERVER_URL` 은 `http://teacher-bo-vad:8094` 다.
+- `silero-vad/**`·`build-vad.yml` 이 바뀌거나 수동 실행하면 vad 를 다시 빌드·배포한다.
+- 서버가 새 컨테이너를 쓰는 것을 확인한 뒤 `biblabely-vad` 컨테이너·이미지·ECR 저장소를 지운다. 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 그대로 둔다.
+- 루트 키를 지우기 전에 NLP-Biblabely 의 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 시크릿은 지우거나 그대로 실패하게 둔다(서비스는 내려가 있다).
