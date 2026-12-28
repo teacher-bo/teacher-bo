@@ -1,0 +1,417 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 077
+
+REGISTRY=889566267001.dkr.ecr.ap-northeast-2.amazonaws.com
+AWS_REGION_NAME=ap-northeast-2
+ECR_USER=dongzoolee
+ECR_USER_HOME=/home/dongzoolee
+APP_NETWORK=biblabely_network
+REDIS_NETWORK=redis_network
+SERVER_REPOSITORY=teacher-bo-server
+RAG_REPOSITORY=teacher-bo-rag
+VAD_REPOSITORY=teacher-bo-vad
+SERVER_PORT=8095
+RAG_PORT=8096
+VAD_PORT=8094
+WHISPER_CONTAINER=whisper
+WHISPER_IMAGE=ghcr.io/ggml-org/whisper.cpp:main
+WHISPER_PORT=8098
+WHISPER_MODEL_DIR=/opt/teacher-bo/whisper-models
+REDIS_IMAGE=redis:latest
+REDIS_DATA_DIR=/opt/redis/data
+CURL_IMAGE=curlimages/curl:8.10.1
+STDIN_LIMIT=65536
+
+INPUT_KEYS="
+WHISPER_MODEL
+WHISPER_THREADS
+WHISPER_CPUS
+WHISPER_MEMORY
+APP_AWS_ACCESS_KEY_ID
+APP_AWS_SECRET_ACCESS_KEY
+OPENAI_API_KEY
+DEEPINFRA_API_KEY
+DEEPINFRA_BASE_URL
+RAG_EMBEDDING_MODEL
+RAG_EMBEDDING_QUERY_INSTRUCTION
+RAG_EMBEDDING_BATCH_SIZE
+RAG_LLM_MODEL
+RAG_REASONING_EFFORT
+RAG_LLM_TEMPERATURE
+RAG_RETRIEVE_K
+REDIS_PASSWORD
+RAG_HISTORY_TTL_SECONDS
+JWT_SECRET
+JWT_EXPIRES_IN
+CLIENT_URL
+LANGCHAIN_TRACING_V2
+LANGCHAIN_ENDPOINT
+LANGCHAIN_API_KEY
+LANGCHAIN_PROJECT
+"
+
+workdir=""
+
+die() {
+  echo "ci-deploy-teacher-bo: $*" >&2
+  exit 1
+}
+
+cleanup() {
+  local status=$?
+  trap '' HUP INT TERM PIPE
+  trap - EXIT
+  set +e
+  if [ -n "$workdir" ]; then
+    rm -rf "$workdir"
+  fi
+  exit "$status"
+}
+
+prepare_workdir() {
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 141' PIPE
+  trap 'exit 143' TERM
+  workdir="$(mktemp -d /run/ci-deploy-teacher-bo.XXXXXXXX)"
+}
+
+read_stdin_to() {
+  local file="$1"
+  head -c "$((STDIN_LIMIT + 1))" > "$file"
+  [ -s "$file" ] || die "stdin is empty"
+  [ "$(wc -c < "$file")" -le "$STDIN_LIMIT" ] || die "stdin is too large"
+  [ -z "$(tail -c 1 "$file" | tr '\000' x)" ] || die "stdin does not end with a newline"
+  tr -d '\000-\010\013-\037\177' < "$file" | cmp -s - "$file" \
+    || die "stdin contains control characters"
+  iconv -f UTF-8 -t UTF-8 < "$file" >/dev/null 2>&1 || die "stdin is not valid UTF-8"
+}
+
+parse_input() {
+  local file="$1" line key seen=" "
+
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]] || die "input must contain only KEY=VALUE lines"
+    key="${line%%=*}"
+    case "$INPUT_KEYS" in
+      *$'\n'"$key"$'\n'*) ;;
+      *) die "unexpected key in input: $key" ;;
+    esac
+    case "$seen" in
+      *" $key "*) die "duplicate key in input: $key" ;;
+    esac
+    seen="$seen$key "
+    printf -v "$key" '%s' "${line#*=}"
+  done < "$file"
+
+  for key in $INPUT_KEYS; do
+    case "$seen" in
+      *" $key "*) ;;
+      *) die "missing key in input: $key" ;;
+    esac
+  done
+}
+
+validate_input() {
+  [ -n "$REDIS_PASSWORD" ] || die "REDIS_PASSWORD is required"
+  if [ "$DEPLOY_RAG" = "true" ]; then
+    [ -n "$OPENAI_API_KEY" ] || die "OPENAI_API_KEY is required"
+    [ -n "$DEEPINFRA_API_KEY" ] || die "DEEPINFRA_API_KEY is required"
+  fi
+
+  [[ "$WHISPER_MODEL" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || die "WHISPER_MODEL has an invalid format"
+  [[ "$WHISPER_THREADS" =~ ^[1-9][0-9]?$ ]] || die "WHISPER_THREADS has an invalid format"
+  [[ "$WHISPER_CPUS" =~ ^([1-9][0-9]?(\.[0-9]{1,2})?|0\.[0-9]?[1-9])$ ]] \
+    || die "WHISPER_CPUS has an invalid format"
+  [[ "$WHISPER_MEMORY" =~ ^[1-9][0-9]{0,5}[mg]$ ]] || die "WHISPER_MEMORY has an invalid format"
+}
+
+login_registry() {
+  mkdir -p "$workdir/docker"
+  export DOCKER_CONFIG="$workdir/docker"
+  runuser -u "$ECR_USER" -- env HOME="$ECR_USER_HOME" aws ecr get-login-password --region "$AWS_REGION_NAME" \
+    | docker login --username AWS --password-stdin "$REGISTRY"
+}
+
+ensure_network() {
+  docker network inspect "$1" >/dev/null 2>&1 \
+    || docker network create "$1" >/dev/null
+}
+
+ensure_directory() {
+  (umask 022 && mkdir -p "$1")
+}
+
+probe() {
+  docker run --rm --network "$APP_NETWORK" "$CURL_IMAGE" -fsS "$1" >/dev/null
+}
+
+deploy_whisper() {
+  local model_file="$WHISPER_MODEL_DIR/ggml-$WHISPER_MODEL.bin" attempt
+
+  docker pull "$WHISPER_IMAGE"
+  if [ ! -s "$model_file" ]; then
+    docker run --rm \
+      -v "$WHISPER_MODEL_DIR:/models" \
+      "$WHISPER_IMAGE" \
+      "./models/download-ggml-model.sh $WHISPER_MODEL /models"
+  fi
+  docker container rm -f "$WHISPER_CONTAINER" >/dev/null 2>&1 || true
+  docker run -d \
+    --name "$WHISPER_CONTAINER" \
+    --restart=always \
+    --network="$APP_NETWORK" \
+    --cpus="$WHISPER_CPUS" \
+    --memory="$WHISPER_MEMORY" \
+    -v "$WHISPER_MODEL_DIR:/models" \
+    "$WHISPER_IMAGE" \
+    "whisper-server --host 0.0.0.0 --port $WHISPER_PORT -m /models/ggml-$WHISPER_MODEL.bin -t $WHISPER_THREADS -l ko --convert"
+
+  for attempt in $(seq 1 12); do
+    if probe "http://$WHISPER_CONTAINER:$WHISPER_PORT/health"; then
+      break
+    fi
+    if [ "$attempt" = "12" ]; then
+      echo "::warning::whisper.cpp health check failed after 12 attempts; continuing deploy without a healthy whisper container (STT will be degraded until this is fixed separately)" >&2
+      docker logs "$WHISPER_CONTAINER" --tail 100 >&2 || true
+    fi
+    sleep 5
+  done
+}
+
+ensure_redis() {
+  if docker container inspect redis >/dev/null 2>&1; then
+    if [ "$(docker inspect -f '{{.State.Running}}' redis)" != "true" ]; then
+      docker start redis >/dev/null
+    fi
+    docker network connect "$REDIS_NETWORK" redis >/dev/null 2>&1 || true
+  else
+    docker run -d \
+      --name redis \
+      --restart=always \
+      --network="$REDIS_NETWORK" \
+      -v "$REDIS_DATA_DIR:/data" \
+      "$REDIS_IMAGE" \
+      redis-server \
+      --appendonly yes \
+      --maxmemory 256mb \
+      --maxmemory-policy allkeys-lru \
+      --requirepass "$REDIS_PASSWORD" >/dev/null
+  fi
+
+  docker run --rm --network "$REDIS_NETWORK" "$REDIS_IMAGE" \
+    redis-cli -h redis -a "$REDIS_PASSWORD" ping 2>/dev/null | grep PONG >/dev/null \
+    || die "Redis ping failed"
+}
+
+deploy_rag() {
+  local image="$REGISTRY/$RAG_REPOSITORY:$TAG"
+
+  cat > "$workdir/rag.env" <<EOF
+PORT=$RAG_PORT
+OPENAI_API_KEY=$OPENAI_API_KEY
+DEEPINFRA_API_KEY=$DEEPINFRA_API_KEY
+DEEPINFRA_BASE_URL=$DEEPINFRA_BASE_URL
+RAG_EMBEDDING_MODEL=$RAG_EMBEDDING_MODEL
+RAG_EMBEDDING_QUERY_INSTRUCTION=$RAG_EMBEDDING_QUERY_INSTRUCTION
+RAG_EMBEDDING_BATCH_SIZE=$RAG_EMBEDDING_BATCH_SIZE
+RAG_LLM_MODEL=$RAG_LLM_MODEL
+RAG_REASONING_EFFORT=$RAG_REASONING_EFFORT
+RAG_LLM_TEMPERATURE=$RAG_LLM_TEMPERATURE
+RAG_RETRIEVE_K=$RAG_RETRIEVE_K
+REDIS_HOST=redis
+REDIS_PORT=6379
+REDIS_DB=1
+REDIS_PASSWORD=$REDIS_PASSWORD
+RAG_HISTORY_TTL_SECONDS=$RAG_HISTORY_TTL_SECONDS
+LANGCHAIN_TRACING_V2=$LANGCHAIN_TRACING_V2
+LANGCHAIN_ENDPOINT=$LANGCHAIN_ENDPOINT
+LANGCHAIN_API_KEY=$LANGCHAIN_API_KEY
+LANGCHAIN_PROJECT=$LANGCHAIN_PROJECT
+EOF
+
+  docker pull "$image"
+  docker container rm -f "$RAG_REPOSITORY" >/dev/null 2>&1 || true
+  docker run -d \
+    --name "$RAG_REPOSITORY" \
+    --restart=always \
+    --network="$APP_NETWORK" \
+    --env-file "$workdir/rag.env" \
+    "$image"
+  rm -f "$workdir/rag.env"
+  docker network connect "$REDIS_NETWORK" "$RAG_REPOSITORY" >/dev/null 2>&1 || true
+}
+
+check_rag() {
+  local attempt smoke_session_id="deploy-smoke-$TAG" history_ttl
+
+  for attempt in $(seq 1 12); do
+    if probe "http://$RAG_REPOSITORY:$RAG_PORT/api/v1/health"; then
+      break
+    fi
+    if [ "$attempt" = "12" ]; then
+      echo "RAG health check failed" >&2
+      docker logs "$RAG_REPOSITORY" --tail 100 >&2 || true
+      exit 1
+    fi
+    sleep 5
+  done
+
+  docker run --rm --network "$APP_NETWORK" "$CURL_IMAGE" \
+    -fsS \
+    -X POST "http://$RAG_REPOSITORY:$RAG_PORT/api/v1/chat" \
+    -H "Content-Type: application/json" \
+    --data "{\"question\":\"루미큐브 시작 타일 수는 몇 개야?\",\"game_key\":\"rummikub\",\"session_id\":\"$smoke_session_id\"}" >/dev/null
+
+  history_ttl="$(docker run --rm --network "$REDIS_NETWORK" "$REDIS_IMAGE" \
+    redis-cli -h redis -a "$REDIS_PASSWORD" -n 1 ttl "teacher-bo:rag:history:$smoke_session_id" 2>/dev/null \
+    | tail -n 1 || true)"
+  [[ "$history_ttl" =~ ^-?[0-9]+$ ]] \
+    || die "Redis history TTL check returned non-numeric value: $history_ttl"
+  [ "$history_ttl" -gt 0 ] || die "Redis history TTL check failed for $smoke_session_id"
+}
+
+deploy_vad() {
+  local image="$REGISTRY/$VAD_REPOSITORY:$TAG"
+
+  docker pull "$image"
+  docker container rm -f "$VAD_REPOSITORY" >/dev/null 2>&1 || true
+  docker run -d \
+    --name "$VAD_REPOSITORY" \
+    --restart=always \
+    --network="$APP_NETWORK" \
+    "$image"
+}
+
+check_vad() {
+  local attempt
+
+  for attempt in $(seq 1 12); do
+    if probe "http://$VAD_REPOSITORY:$VAD_PORT/health"; then
+      break
+    fi
+    if [ "$attempt" = "12" ]; then
+      die "VAD health check failed"
+    fi
+    sleep 5
+  done
+}
+
+deploy_server() {
+  local image="$REGISTRY/$SERVER_REPOSITORY:$TAG" port_containers container_id attempt
+
+  cat > "$workdir/server.env" <<EOF
+NODE_ENV=production
+PORT=$SERVER_PORT
+AWS_REGION=$AWS_REGION_NAME
+AWS_ACCESS_KEY_ID=$APP_AWS_ACCESS_KEY_ID
+AWS_SECRET_ACCESS_KEY=$APP_AWS_SECRET_ACCESS_KEY
+RAG_SERVER_URL=http://$RAG_REPOSITORY:$RAG_PORT
+VAD_SERVER_URL=http://$VAD_REPOSITORY:$VAD_PORT
+STT_SERVER_URL=http://$WHISPER_CONTAINER:$WHISPER_PORT
+STT_MODEL=$WHISPER_MODEL
+JWT_SECRET=$JWT_SECRET
+JWT_EXPIRES_IN=$JWT_EXPIRES_IN
+CLIENT_URL=$CLIENT_URL
+EOF
+
+  docker pull "$image"
+  docker container rm -f "$SERVER_REPOSITORY" >/dev/null 2>&1 || true
+  port_containers="$(docker ps -aq --filter "publish=$SERVER_PORT" 2>/dev/null || true)"
+  for container_id in $port_containers; do
+    docker container rm -f "$container_id" >/dev/null 2>&1 || true
+  done
+  docker run -d \
+    --name "$SERVER_REPOSITORY" \
+    --restart=always \
+    --network="$APP_NETWORK" \
+    -p "127.0.0.1:$SERVER_PORT:$SERVER_PORT" \
+    --env-file "$workdir/server.env" \
+    "$image"
+  rm -f "$workdir/server.env"
+
+  for attempt in $(seq 1 12); do
+    if curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null; then
+      break
+    fi
+    if [ "$attempt" = "12" ]; then
+      die "server health check failed"
+    fi
+    sleep 5
+  done
+}
+
+prune_images() {
+  local repository old_images image_id
+
+  for repository in "$SERVER_REPOSITORY" "$RAG_REPOSITORY" "$VAD_REPOSITORY"; do
+    old_images="$(docker images "$REGISTRY/$repository" --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
+      | awk -v current="$REGISTRY/$repository:$TAG" '$1 != current {print $2}' \
+      | sort -u || true)"
+    for image_id in $old_images; do
+      docker rmi -f "$image_id" >/dev/null 2>&1 || true
+    done
+  done
+}
+
+main() {
+  if [ "$#" -ne 3 ] || [ "$1" != "deploy" ]; then
+    die "usage: ci-deploy-teacher-bo deploy <git sha> <server|rag|vad, comma separated in this order>"
+  fi
+  [[ "$2" =~ ^[0-9a-f]{40}$ ]] || die "image tag must be a 40 character git sha"
+  case "$3" in
+    server | rag | vad | server,rag | server,vad | rag,vad | server,rag,vad) ;;
+    *) die "unknown component list" ;;
+  esac
+
+  [ "$EUID" -eq 0 ] || die "must run as root"
+  cd /
+
+  TAG="$2"
+  DEPLOY_SERVER=false
+  DEPLOY_RAG=false
+  DEPLOY_VAD=false
+  case ",$3," in *,server,*) DEPLOY_SERVER=true ;; esac
+  case ",$3," in *,rag,*) DEPLOY_RAG=true ;; esac
+  case ",$3," in *,vad,*) DEPLOY_VAD=true ;; esac
+
+  prepare_workdir
+  read_stdin_to "$workdir/input"
+  parse_input "$workdir/input"
+  rm -f "$workdir/input"
+  validate_input
+
+  login_registry
+  ensure_network "$APP_NETWORK"
+  ensure_network "$REDIS_NETWORK"
+  ensure_directory "$WHISPER_MODEL_DIR"
+  ensure_directory "$REDIS_DATA_DIR"
+
+  deploy_whisper
+  ensure_redis
+
+  if [ "$DEPLOY_RAG" = "true" ]; then
+    deploy_rag
+  fi
+  check_rag
+
+  if [ "$DEPLOY_VAD" = "true" ]; then
+    deploy_vad
+  fi
+  check_vad
+
+  if [ "$DEPLOY_SERVER" = "true" ]; then
+    deploy_server
+  fi
+
+  prune_images
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

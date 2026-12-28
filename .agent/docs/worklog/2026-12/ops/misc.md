@@ -25,3 +25,7 @@ trivy 가 운영 이미지에서 잡은 CRITICAL 세 건과 node 이미지 내�
 ## AWS 루트 키 제거 (2026-12-28)
 
 CI 를 OIDC 역할 `teacher-bo-github-actions` 로, 서버 런타임을 IAM 사용자 `teacher-bo-server` 로 옮기는 변경을 준비했다. 조사·권한·전환 순서·남은 일은 `.agent/docs/aws-root-key-removal.md`.
+
+## 배포 계정 분리 (2026-12-28)
+
+백엔드 배포를 `dongzoolee` 계정의 임의 셸에서 `deploy-teacher-bo` 계정의 고정 명령으로 옮기는 변경을 준비했다. 내용과 남은 일은 `.agent/docs/2026-12-28-deploy-account-separation.md`.

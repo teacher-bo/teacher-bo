@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+
+target=/usr/local/sbin/ci-deploy-teacher-bo
+pattern='^deploy ([0-9a-f]{40}) (server|rag|vad|server,rag|server,vad|rag,vad|server,rag,vad)$'
+
+reject() {
+  echo "ci-entry-teacher-bo: command not allowed" >&2
+  exit 1
+}
+
+request="${SSH_ORIGINAL_COMMAND:-}"
+
+[[ "$request" =~ $pattern ]] || reject
+exec sudo -n "$target" deploy "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
