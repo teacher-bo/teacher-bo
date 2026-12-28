@@ -45,7 +45,13 @@
 - `iam:SimulatePrincipalPolicy`: 허용 18건, 거부 34건 모두 기대와 일치(2026-12-28).
   - 역할 거부 확인: 다른 프로젝트 ECR 저장소 push, 저장소 생성·삭제, 이미지 삭제, 버킷 루트 쓰기·목록, 다른 버킷, 버킷 정책, 다른 CloudFront 배포, 배포 설정 변경, 다른 어휘 필터, 필터 삭제, Transcribe 스트리밍, Polly, IAM 키 생성, 다른 역할 맡기, Logs.
   - 사용자 거부 확인: 다른 리전의 Transcribe·Polly, 배치 전사, 어휘 목록·수정, Polly 음성 목록·비동기 합성, S3, ECR, Logs, IAM, 역할 맡기.
-- 아직 하지 않은 것: OIDC 로 도는 실제 배포, 런타임 키 교체, 교체 뒤 CloudTrail 확인. 아래 순서로 한다.
+- OIDC 실배포(2026-12-28 07:49 UTC, PR #16 병합 커밋 `9c3ef44`): 백엔드 배포(run 52251089286), 클라이언트 배포(run 52251089272), 어휘 필터 동기화(run 52251089260) 모두 success. CloudTrail 에 역할 `teacher-bo-github-actions` 의 `PutImage`(`teacher-bo-server`·`teacher-bo-rag`), `CreateInvalidation`·`GetDistribution`, `UpdateVocabularyFilter` 가 찍혔고 07:45~07:56 사이 루트 키 호출은 0건이다. 어휘 필터 이름과 버킷 추정이 맞았다.
+- 런타임 키 교체(2026-12-28 07:57 UTC): `rotate-server-runtime-key.sh` 가 `teacher-bo-server` 의 키(끝자리 `F5BT`)를 만들고 Polly 실호출 1건, 거부 확인 9건, 시뮬레이션 2건을 통과한 뒤 시크릿 두 개를 바꿨다.
+- 반영 배포(run 52252510320, 수동 실행) success. 운영 컨테이너 `teacher-bo-server` 의 `AWS_ACCESS_KEY_ID` 끝자리가 `F5BT` 이고 `/health` 200, 기동 뒤 로그에 자격증명 오류가 없다. 미니PC 의 실행 중인 컨테이너 가운데 루트 키(`CIEI`)를 든 것은 없다.
+- CloudTrail: 07:45~08:03 UTC 사이 계정 전체 루트 키 호출 0건(기록은 몇 분 늦게 들어온다).
+- 아직 확인하지 못한 것: 새 키로 하는 Transcribe 스트리밍의 실제 호출. 앱에서 음성 인식을 한 번 써 봐야 한다.
+
+이 저장소의 워크플로와 운영 컨테이너에는 루트 키가 남아 있지 않다.
 
 ## 전환 순서
 
@@ -71,5 +77,6 @@
 - `.github/workflows/build-vad.yml` 이 OIDC 역할로 ECR `teacher-bo-vad` 에 push 한다. 저장소는 다른 저장소와 같은 수명 주기 정책(태그된 이미지 3개 유지)으로 만들었고 역할 정책 `EcrPush` 에 넣었다.
 - `deploy-backend.yml` 이 `teacher-bo-vad` 컨테이너를 `biblabely_network` 에 띄운다. 호스트 포트는 열지 않는다(서버는 도커 네트워크 안에서만 부른다). 배포마다 `http://teacher-bo-vad:8094/health` 를 확인하고, 서버의 `VAD_SERVER_URL` 은 `http://teacher-bo-vad:8094` 다.
 - `silero-vad/**`·`build-vad.yml` 이 바뀌거나 수동 실행하면 vad 를 다시 빌드·배포한다.
-- 서버가 새 컨테이너를 쓰는 것을 확인한 뒤 `biblabely-vad` 컨테이너·이미지·ECR 저장소를 지운다. 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 그대로 둔다.
+- 배포 확인(2026-12-28 08:17 UTC, PR #18 병합 커밋 `8bb2583`, run 52254570253 success): `teacher-bo-vad` 컨테이너가 떠 있고 `/health` 가 healthy, `teacher-bo-server` 의 `VAD_SERVER_URL` 이 `http://teacher-bo-vad:8094`, 서버 `/health` 200. 실행 중인 컨테이너 가운데 env 로 `biblabely-vad` 를 가리키는 것은 없다. 음성 구간 검출의 실제 요청은 앱에서 음성 인식을 써 봐야 확인된다.
+- 정리(2026-12-28 08:2x UTC): 미니PC 의 `biblabely-vad` 컨테이너와 이미지, ECR 저장소 `biblabely-vad`(태그된 이미지 2개)를 지웠다. 지운 뒤에도 `teacher-bo-vad`·서버 `/health` 는 정상이다. NLP-Biblabely 의 `build-vad.yml` 은 저장소가 없으면 다시 만드는 단계가 있어, 그 워크플로가 루트 키로 돌면 `biblabely-vad` 저장소가 다시 생긴다. 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 그대로 둔다.
 - 루트 키를 지우기 전에 NLP-Biblabely 의 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 시크릿은 지우거나 그대로 실패하게 둔다(서비스는 내려가 있다).
