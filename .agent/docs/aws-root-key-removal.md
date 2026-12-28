@@ -46,8 +46,12 @@
   - 역할 거부 확인: 다른 프로젝트 ECR 저장소 push, 저장소 생성·삭제, 이미지 삭제, 버킷 루트 쓰기·목록, 다른 버킷, 버킷 정책, 다른 CloudFront 배포, 배포 설정 변경, 다른 어휘 필터, 필터 삭제, Transcribe 스트리밍, Polly, IAM 키 생성, 다른 역할 맡기, Logs.
   - 사용자 거부 확인: 다른 리전의 Transcribe·Polly, 배치 전사, 어휘 목록·수정, Polly 음성 목록·비동기 합성, S3, ECR, Logs, IAM, 역할 맡기.
 - OIDC 실배포(2026-12-28 07:49 UTC, PR #16 병합 커밋 `9c3ef44`): 백엔드 배포(run 52251089286), 클라이언트 배포(run 52251089272), 어휘 필터 동기화(run 52251089260) 모두 success. CloudTrail 에 역할 `teacher-bo-github-actions` 의 `PutImage`(`teacher-bo-server`·`teacher-bo-rag`), `CreateInvalidation`·`GetDistribution`, `UpdateVocabularyFilter` 가 찍혔고 07:45~07:56 사이 루트 키 호출은 0건이다. 어휘 필터 이름과 버킷 추정이 맞았다.
-- 배포 뒤 운영: `teacher-bo-server`·`teacher-bo-rag` 가 `9c3ef44` 이미지로 떠 있고 `/health` 200. `teacher-bo-server` 의 키는 아직 루트(`CIEI`)다.
-- 아직 하지 않은 것: 런타임 키 교체(전환 순서 2~5).
+- 런타임 키 교체(2026-12-28 07:57 UTC): `rotate-server-runtime-key.sh` 가 `teacher-bo-server` 의 키(끝자리 `F5BT`)를 만들고 Polly 실호출 1건, 거부 확인 9건, 시뮬레이션 2건을 통과한 뒤 시크릿 두 개를 바꿨다.
+- 반영 배포(run 52252510320, 수동 실행) success. 운영 컨테이너 `teacher-bo-server` 의 `AWS_ACCESS_KEY_ID` 끝자리가 `F5BT` 이고 `/health` 200, 기동 뒤 로그에 자격증명 오류가 없다. 미니PC 의 실행 중인 컨테이너 가운데 루트 키(`CIEI`)를 든 것은 없다.
+- CloudTrail: 07:45~08:03 UTC 사이 계정 전체 루트 키 호출 0건(기록은 몇 분 늦게 들어온다).
+- 아직 확인하지 못한 것: 새 키로 하는 Transcribe 스트리밍의 실제 호출. 앱에서 음성 인식을 한 번 써 봐야 한다.
+
+이 저장소의 워크플로와 운영 컨테이너에는 루트 키가 남아 있지 않다.
 
 ## 전환 순서
 
