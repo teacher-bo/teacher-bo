@@ -4,7 +4,7 @@
 
 - Main API server: `server/`, NestJS GraphQL and Socket.IO, container name `teacher-bo-server`, host port `8095`, internal port `8095`.
 - RAG server: `rag-server/`, FastAPI rulebook QA API, container name `teacher-bo-rag`, internal port `8096`.
-- VAD server: reused from the production `NLP-Biblabely` deployment as `biblabely-vad:8094`.
+- VAD server: built from `silero-vad/` and deployed as `teacher-bo-vad:8094`.
 
 The Expo web client remains a static S3 plus CloudFront deployment and is not part of the Docker backend deployment.
 
@@ -14,7 +14,7 @@ The Expo web client remains a static S3 plus CloudFront deployment and is not pa
 - `teacher-bo-rag` and global `redis` join `redis_network`.
 - Only `teacher-bo-server` publishes a host port: `8095:8095`.
 - `teacher-bo-server` calls `RAG_SERVER_URL=http://teacher-bo-rag:8096`.
-- `teacher-bo-server` calls `VAD_SERVER_URL=http://biblabely-vad:8094`.
+- `teacher-bo-server` calls `VAD_SERVER_URL=http://teacher-bo-vad:8094`.
 
 ## Managed Data And Infra
 
@@ -53,7 +53,8 @@ The Expo web client remains a static S3 plus CloudFront deployment and is not pa
 - Client deployment is handled by `.github/workflows/deploy-client.yml`, which syncs `client/dist/` to `s3://teacher-bo-production/client-build/`, uses distribution `E2QWFNXPUVRKJE`, and production defaults for `CLIENT_PUBLIC_URL` and `CLIENT_PUBLIC_API_URL`.
 - Deployment workflow reruns can be triggered by workflow metadata changes when direct GitHub Actions rerun permission is unavailable; workflow run names include the commit SHA for easier tracking.
 - Backend workflow run names include the GitHub run number and commit SHA so secret refresh reruns can be distinguished in Actions.
-- Backend images are pushed to ECR repositories `teacher-bo-server` and `teacher-bo-rag` with the commit SHA tag.
+- Backend images are pushed to ECR repositories `teacher-bo-server`, `teacher-bo-rag`, and `teacher-bo-vad` with the commit SHA tag.
+- The VAD server is built from `silero-vad/` by `.github/workflows/build-vad.yml` and runs as container `teacher-bo-vad` on `biblabely_network` (port 8094, not published on the host). `teacher-bo-server` reaches it through `VAD_SERVER_URL=http://teacher-bo-vad:8094`.
 - Deployment first brings up a WireGuard tunnel to the relay with `RELAY_WG_PRIVATE_KEY` (peer `10.77.0.40`), then SSHes to `10.77.0.1:22` inside it with `SERVER_USERNAME`, `SERVER_PASSWORD`, and `SSH_PRIVATE_KEY`, matching the `NLP-Biblabely` server deploy pattern.
 - GitHub Actions reaches AWS (ECR push, client S3 sync, CloudFront invalidation, Transcribe vocabulary filter) through the OIDC role `teacher-bo-github-actions`, assumable only from `main`. See `.agent/docs/aws-root-key-removal.md`.
 - App runtime secrets use `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (IAM user `teacher-bo-server`, Transcribe Streaming and Polly only, passed to the `teacher-bo-server` container), `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `REDIS_PASSWORD`, and optional `JWT_SECRET`.
