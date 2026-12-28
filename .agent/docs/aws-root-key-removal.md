@@ -78,5 +78,5 @@
 - `deploy-backend.yml` 이 `teacher-bo-vad` 컨테이너를 `biblabely_network` 에 띄운다. 호스트 포트는 열지 않는다(서버는 도커 네트워크 안에서만 부른다). 배포마다 `http://teacher-bo-vad:8094/health` 를 확인하고, 서버의 `VAD_SERVER_URL` 은 `http://teacher-bo-vad:8094` 다.
 - `silero-vad/**`·`build-vad.yml` 이 바뀌거나 수동 실행하면 vad 를 다시 빌드·배포한다.
 - 배포 확인(2026-12-28 08:17 UTC, PR #18 병합 커밋 `8bb2583`, run 52254570253 success): `teacher-bo-vad` 컨테이너가 떠 있고 `/health` 가 healthy, `teacher-bo-server` 의 `VAD_SERVER_URL` 이 `http://teacher-bo-vad:8094`, 서버 `/health` 200. 실행 중인 컨테이너 가운데 env 로 `biblabely-vad` 를 가리키는 것은 없다. 음성 구간 검출의 실제 요청은 앱에서 음성 인식을 써 봐야 확인된다.
-- `biblabely-vad` 컨테이너·이미지·ECR 저장소는 아직 남아 있다. 앱에서 음성 인식을 확인한 뒤 지운다. 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 그대로 둔다.
+- 정리(2026-12-28 08:2x UTC): 미니PC 의 `biblabely-vad` 컨테이너와 이미지, ECR 저장소 `biblabely-vad`(태그된 이미지 2개)를 지웠다. 지운 뒤에도 `teacher-bo-vad`·서버 `/health` 는 정상이다. NLP-Biblabely 의 `build-vad.yml` 은 저장소가 없으면 다시 만드는 단계가 있어, 그 워크플로가 루트 키로 돌면 `biblabely-vad` 저장소가 다시 생긴다. 도커 네트워크 `biblabely_network` 의 이름은 whisper·rag·server 가 같이 붙어 있어 그대로 둔다.
 - 루트 키를 지우기 전에 NLP-Biblabely 의 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 시크릿은 지우거나 그대로 실패하게 둔다(서비스는 내려가 있다).
